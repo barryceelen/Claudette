@@ -10,7 +10,9 @@ from ..utils import claudette_cleanup_copy_path_phantoms_for_view
 from .confirmation import ConfirmationManager
 from .fenced_code import (
     ClaudetteCodeBlock,
+    FenceScanCache,
     find_fenced_code_blocks,
+    scan_fenced_blocks_cached,
     unclosed_fence_suffix_to_append,
 )
 
@@ -126,6 +128,16 @@ class ClaudetteChatView:
         self._tool_status_spinner_index = {}
         self._tool_status_message = {}
         self._cancellation_tokens = {}  # view_id -> CancellationToken
+        # view_id -> FenceScanCache. Lets ``on_streaming_complete`` skip
+        # re-scanning the already-processed prefix of long chats.
+        self._fence_scan_caches = {}
+        # view_id -> BashSession. Sessions live as long as the chat tab
+        # does so shell state (cwd, exported vars, sourced rc) persists
+        # across user questions. Created lazily by
+        # ``get_or_create_bash_session`` on the first bash tool_use of
+        # each chat and torn down by ``_clear_view_resources`` /
+        # ``ClaudetteClearChatHistoryCommand`` / ``plugin_unloaded``.
+        self._bash_sessions = {}
         self.confirmation = ConfirmationManager(window)
         # Set by ``ClaudetteAPI`` while a request is in flight so the
         # confirmation manager can pause the status-bar spinner while a
@@ -340,7 +352,11 @@ class ClaudetteChatView:
             self.view.settings().set(
                 "claudette_conversation_json", conversation_json
             )
-        except json.JSONEncodeError:
+        except TypeError:
+            # ``json.dumps`` raises ``TypeError`` on non-serializable
+            # values (e.g. a tool_use block that snuck a ``bytes`` field
+            # in). The non-existent ``json.JSONEncodeError`` we used to
+            # name here never fired, so encode failures crashed silently.
             print(
                 f"{PLUGIN_NAME} Error: Could not encode conversation history"
             )
@@ -397,19 +413,51 @@ class ClaudetteChatView:
                 self.phantom_sets[view_id].update([])
             if view_id in self.existing_button_positions:
                 self.existing_button_positions[view_id].clear()
+            cache = self._fence_scan_caches.get(view_id)
+            if cache is not None:
+                cache.clear()
 
     def on_streaming_complete(self) -> None:
-        """Finalize code blocks and copy buttons after streaming."""
+        """Finalize code blocks and copy buttons after streaming.
+
+        Uses ``FenceScanCache`` so long chats only re-scan the suffix
+        appended since the last fully-closed scan. A single fence pass
+        yields both the closed-block list (for copy-button phantoms) and
+        any suffix needed to repair a still-open fence.
+        """
         if not self.view:
             return
 
-        self.validate_and_fix_code_blocks()
+        view_id = self.view.id()
+        cache = self._fence_scan_caches.setdefault(view_id, FenceScanCache())
+        content = self.view.substr(sublime.Region(0, self.view.size()))
+        code_blocks, suffix = scan_fenced_blocks_cached(content, cache)
+        if suffix:
+            self.view.set_read_only(False)
+            self.view.run_command(
+                "append",
+                {
+                    "characters": suffix,
+                    "force": True,
+                    "scroll_to_end": True,
+                },
+            )
+            self.view.set_read_only(True)
+            # Re-scan only when a repair actually changed the buffer; the
+            # appended closing fence may have closed an additional block.
+            # Invalidate the prefix cache because the repair changed the
+            # previously open tail into a closed block.
+            cache.clear()
+            content = self.view.substr(sublime.Region(0, self.view.size()))
+            code_blocks = self.find_code_blocks(content)
+
+        # Remember this fully-closed prefix for the next completion.
+        cache.end = len(content)
+        cache.digest = hash(content)
+        cache.blocks = list(code_blocks)
 
         phantom_set = self.get_phantom_set(self.view)
         button_positions = self.get_button_positions(self.view)
-
-        content = self.view.substr(sublime.Region(0, self.view.size()))
-        code_blocks = self.find_code_blocks(content)
 
         phantoms = []
         new_positions: Set[int] = set()
@@ -438,7 +486,7 @@ class ClaudetteChatView:
                 new_positions.add(block.end_pos)
 
         # Update the button positions for this view
-        self.existing_button_positions[self.view.id()] = new_positions
+        self.existing_button_positions[view_id] = new_positions
         if phantoms:
             phantom_set.update(phantoms)
 
@@ -545,7 +593,17 @@ class ClaudetteChatView:
         )
 
     def create_button_html(self, code: str) -> str:
-        """Create HTML for the copy button with optional language indicator."""
+        """Create HTML for a "Copy" button anchored to a code block.
+
+        ``code`` MUST already be HTML-escaped by the caller (see
+        ``on_streaming_complete``, which passes ``escape_html(block.content)``).
+        We deliberately do not re-escape here because the href value is
+        embedded directly into the minihtml ``href=""`` attribute — escaping
+        the same string twice would double-encode ``&`` and friends when the
+        phantom callback later reads ``href`` back out for the clipboard
+        write. The asymmetry is load-bearing: every caller funnels through
+        ``escape_html`` before reaching this method.
+        """
         return (
             '<div class="code-block-button">'
             f'<a class="copy-button" href="copy:{code}">Copy</a></div>'
@@ -558,6 +616,7 @@ class ClaudetteChatView:
             del self.phantom_sets[view_id]
         if view_id in self.existing_button_positions:
             del self.existing_button_positions[view_id]
+        self._fence_scan_caches.pop(view_id, None)
         if view_id in self._tool_status_phantom_sets:
             self._tool_status_phantom_sets[view_id].update([])
             del self._tool_status_phantom_sets[view_id]
@@ -580,6 +639,70 @@ class ClaudetteChatView:
         token = self._cancellation_tokens.pop(view_id, None)
         if token and not token.is_cancelled():
             token.cancel()
+        # Close the bash session associated with this chat tab so the
+        # subprocess and reader thread don't outlive the UI surface that
+        # owned them.
+        self._close_bash_session(view_id)
+
+    def get_or_create_bash_session(
+        self,
+        view_id: int,
+        settings,
+        cwd: str,
+        allowed_roots,
+        allowed_roots_provider=None,
+    ):
+        """Return the chat-tab-scoped ``BashSession``, creating one on demand.
+
+        Returns ``None`` when bash is not on PATH (the caller must check
+        ``bash_available`` on the returned object — we still return it so
+        the caller can show its own diagnostic). Cached sessions reuse the
+        original ``cwd`` and ``allowed_roots_provider``; later calls' ``cwd``
+        and ``allowed_roots`` arguments are honored only on first creation
+        so a long-lived session keeps a stable origin even when the
+        active sidebar selection drifts.
+        """
+        from ..tools.bash import BashSession
+
+        existing = self._bash_sessions.get(view_id)
+        if existing is not None and existing.bash_available:
+            return existing
+        # Replace any stale entry (e.g. bash binary disappeared) so we
+        # try once more rather than caching the broken state.
+        if existing is not None:
+            try:
+                existing.close()
+            except Exception:
+                pass
+            self._bash_sessions.pop(view_id, None)
+
+        session = BashSession(
+            cwd,
+            settings,
+            allowed_roots=allowed_roots,
+            allowed_roots_provider=allowed_roots_provider,
+        )
+        self._bash_sessions[view_id] = session
+        return session
+
+    def _close_bash_session(self, view_id: int) -> None:
+        """Tear down the bash session associated with ``view_id`` if any."""
+        session = self._bash_sessions.pop(view_id, None)
+        if session is None:
+            return
+        try:
+            session.close()
+        except Exception as e:
+            print(
+                "{0}: error closing bash session for view {1}: {2}".format(
+                    PLUGIN_NAME, view_id, e
+                )
+            )
+
+    def close_all_bash_sessions(self) -> None:
+        """Close every cached bash session (plugin unload / window close)."""
+        for view_id in list(self._bash_sessions.keys()):
+            self._close_bash_session(view_id)
 
     def start_request(self, view_id: Optional[int] = None) -> CancellationToken:
         """Create and store a new cancellation token for the active request.
@@ -686,6 +809,11 @@ class ClaudetteChatView:
             if not token.is_cancelled():
                 token.cancel()
         self._cancellation_tokens.clear()
+
+        # Close every cached bash session regardless of whether their
+        # owning view ids still resolve — covers the case where the
+        # window closes before per-view ``on_close`` fires.
+        self.close_all_bash_sessions()
 
         if self.view:
             self._clear_view_resources(self.view.id())
