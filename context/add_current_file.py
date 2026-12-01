@@ -77,19 +77,24 @@ class ClaudetteContextRemoveCurrentFileCommand(sublime_plugin.WindowCommand):
         if not context_files:
             return
 
-        # Find and remove the file if it exists in context
-        removed = False
+        # Find and remove the file if it exists in context. Capture the
+        # *matched* relative path explicitly — using the loop variable
+        # after the loop ended would surface whichever key happened to be
+        # last in iteration order, not the file we actually removed.
+        removed_path = None
         updated_files = {}
         for relative_path, file_info in context_files.items():
             if file_info["absolute_path"] != file_path:
                 updated_files[relative_path] = file_info
             else:
-                removed = True
+                removed_path = relative_path
 
-        if removed:
+        if removed_path is not None:
             chat_view.settings().set("claudette_context_files", updated_files)
             claudette_chat_status_message(
-                self.window, f"Removed {relative_path} from chat context", "✅"
+                self.window,
+                f"Removed {removed_path} from chat context",
+                "✅",
             )
             sublime.status_message("Removed file from chat context")
         else:
