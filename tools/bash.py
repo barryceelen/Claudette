@@ -976,6 +976,10 @@ class BashSession:
         # construct a new BashSession.
         self._session_allow_exact = []  # type: List[str]
         self._session_allow_prefix = []  # type: List[str]
+        # Safe-command and allow-rule skips compare the command text only.
+        # That stays valid until a command runs that could define a function,
+        # an alias, or a PATH entry. Restart clears the flag with the process.
+        self._confirmation_skips_trusted = True
         self._start_process()
 
     @property
@@ -1004,6 +1008,18 @@ class BashSession:
     def remember_allow_prefix(self, prefix: str) -> None:
         """Remember a prefix that may skip confirmation this session."""
         _remember_unique(self._session_allow_prefix, prefix)
+
+    def note_user_command(self, command: str) -> None:
+        """Drop confirmation skips after a command that can change the shell.
+
+        A built-in safe command such as ``git status`` cannot install a
+        function or change PATH, so repeats of those still skip the prompt.
+        Anything else taints the session: the next command is shown even
+        when its text matches a safe shortcut or an allow rule, because a
+        function or PATH entry from the previous command may be what runs.
+        """
+        if not _command_matches_safe_shortcut(command, self._settings):
+            self._confirmation_skips_trusted = False
 
     def _resolve_allowed_roots(self) -> List[str]:
         """Return the *current* allowed-roots list for validation.
@@ -1158,6 +1174,8 @@ class BashSession:
             self._current_cwd = os.path.realpath(self._cwd)
         except OSError:
             self._current_cwd = self._original_cwd_real
+        # New process: functions, aliases, and PATH changes are gone.
+        self._confirmation_skips_trusted = True
         self._start_process()
 
     def validate_command(self, command: str) -> Optional[str]:
@@ -1585,9 +1603,12 @@ def _should_prompt_for_command(command: str, settings, session=None) -> bool:
     the safe-shortcut list or the user's allowlists can never accidentally
     open a hole through pipe/substitution smuggling. Rules the user accepts
     with "don't ask again" are taken from ``session`` and last only as long
-    as that session.
+    as that session. After the session has run a command that can change
+    PATH, functions, or aliases, every later command is prompted.
     """
     if _is_unsafe_shell_pattern(command):
+        return True
+    if session is not None and not session._confirmation_skips_trusted:
         return True
     if _command_matches_safe_shortcut(command, settings):
         return False
@@ -1671,6 +1692,7 @@ def run_bash_tool(
         _display_command_in_chat(chat_view, command, seen=chat_echo_seen)
 
     text, is_error = session.execute_command(command, skip_validation=True)
+    session.note_user_command(command)
     return {
         "type": "tool_result",
         "tool_use_id": tool_use_id,
