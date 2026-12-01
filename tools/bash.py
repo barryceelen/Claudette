@@ -109,22 +109,27 @@ _SHELL_BINARIES: Set[str] = {"sh", "bash", "zsh", "dash", "ash"}
 #
 # INVARIANT: every entry must be side-effect-free AS A BARE COMMAND. These
 # are matched by EXACT string (after whitespace collapse) via
-# ``_command_matches_safe_shortcut`` -- NEVER by prefix. That exact-match is
-# load-bearing: ``git branch`` lists branches and is safe, but
-# ``git branch -D x`` deletes one, so it must still prompt. Because only the
+# ``_command_matches_safe_shortcut`` -- NEVER by prefix. Because only the
 # bare string can match, arguments never ride along on these entries.
+#
+# Entries are deliberately chosen so they stay safe no matter what: none
+# takes an argument that could turn it destructive. For example ``git
+# branch`` is intentionally NOT included -- bare it only lists, but
+# ``git branch -D x`` deletes a branch. Keeping such argument-sensitive
+# commands out means the set's safety never depends on the exact-match
+# contract holding.
 #
 # Do NOT convert this set to prefix matching, and do NOT add any command that
 # can write files, mutate repo/VCS state, or reach the network -- not even
-# behind "usually safe" flags. Keep the set small and conservative; broader
-# or argument-dependent allowances belong in the user's own
+# behind "usually safe" flags, and not even if an unflagged bare form looks
+# harmless. Keep the set small and conservative; broader or
+# argument-dependent allowances belong in the user's own
 # ``bash_tool_allow_prefix`` / ``bash_tool_allow_exact`` where they are an
 # explicit, opt-in choice rather than a shipped default.
 _SAFE_COMMANDS: Set[str] = {
     "git status",
     "git diff",
     "git log",
-    "git branch",
     "pwd",
     "tree",
     "date",
@@ -834,9 +839,11 @@ def _command_matches_safe_shortcut(command: str, settings) -> bool:
     Return whether a built-in read-only command may skip confirmation.
 
     Only applies when ``bash_tool_allow_safe_commands`` is enabled
-    in settings. Uses EXACT match (whitespace collapsed), never prefix:
-    arguments must not ride along, so ``git branch -D x`` still prompts
-    even though bare ``git branch`` is allowed. See ``_SAFE_COMMANDS``.
+    in settings. Uses EXACT match (whitespace collapsed), never prefix,
+    so arguments can never ride along on a safe entry (e.g. a hostile
+    ``git log; rm -rf .`` will not match bare ``git log``). Do not change
+    this to prefix matching. See ``_SAFE_COMMANDS`` for the set and the
+    rationale behind which commands are and are not included.
     """
     if not settings.get("bash_tool_allow_safe_commands", False):
         return False
