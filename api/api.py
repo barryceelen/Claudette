@@ -175,7 +175,10 @@ class ClaudetteClaudeAPI:
                         (
                             "Use 'view' with '.' to list the project root, "
                             "or with a path like 'chat/ask_question.py' "
-                            "to read a file."
+                            "to read a file. Pass view_range, for example "
+                            "[60, 110], to read a line span. Edit with "
+                            "str_replace or insert, and create files with "
+                            "create."
                         ),
                         "Top-level project structure:",
                     ]
@@ -220,20 +223,28 @@ class ClaudetteClaudeAPI:
             if window_bash:
                 cwd_hint = initial_bash_cwd(window_bash, self.settings)
                 if cwd_hint:
+                    bash_text = (
+                        "You have a persistent bash session scoped to "
+                        "this chat tab. Shell state (cwd, exported "
+                        "variables, sourced files) survives across "
+                        "turns and across user questions in this "
+                        "conversation; it is reset when the user "
+                        "clears the chat history or closes the tab. "
+                        "Initial working directory: {0}. Commands run "
+                        "on the user's machine with their permissions."
+                    ).format(cwd_hint)
+                    if self.settings.get("text_editor_tool", False):
+                        bash_text += (
+                            " The text editor tool is enabled. Use it "
+                            "to read, list, and edit files, including a "
+                            "line span via view and view_range. Do not "
+                            "use cat, head, tail, sed, or awk to read "
+                            "file contents. Use bash for commands the "
+                            "editor cannot run, such as tests, git, and "
+                            "builds."
+                        )
                     system_messages.append(
-                        {
-                            "type": "text",
-                            "text": (
-                                "You have a persistent bash session scoped to "
-                                "this chat tab. Shell state (cwd, exported "
-                                "variables, sourced files) survives across "
-                                "turns and across user questions in this "
-                                "conversation; it is reset when the user "
-                                "clears the chat history or closes the tab. "
-                                "Initial working directory: {0}. Commands run "
-                                "on the user's machine with their permissions."
-                            ).format(cwd_hint),
-                        }
+                        {"type": "text", "text": bash_text}
                     )
 
         if chat_view and self.settings.get("claude_md", True):
