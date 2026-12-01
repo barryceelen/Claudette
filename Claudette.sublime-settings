@@ -102,14 +102,17 @@
 	// Unsafe patterns (| ; && $() `` <() <<<) still require confirmation. Populated automatically
 	// when you pick "Yes, and don't ask again for `<prefix>` commands".
 	"bash_tool_allow_prefix": [],
-	// Extra command names (lowercase basenames) disabled in addition to the built-in hygiene
-	// set (network clients, browsers). Example: ["docker"] to reject the docker binary by first
+	// Extra command names (lowercase basenames) rejected in addition to the built-in set
+	// (network clients, browsers). Example: ["docker"] to reject the docker binary by first
 	// token. The check is applied after stripping leading env assignments (FOO=bar) and env/exec
 	// wrappers, so "env docker ps" and "exec docker ps" are caught too.
 	//
-	// It is NOT a sandbox: a command the model wraps via "python -c", "node -e", a script file
-	// etc. can still run anything. The confirmation dialog (bash_tool_confirm) is the real
-	// safety boundary.
+	// THIS IS A CONVENIENCE FILTER, NOT A SECURITY CONTROL. It only matches literal first-token
+	// invocations and is trivially bypassed: "python -c \"import subprocess; subprocess.run(['docker',...])\""
+	// defeats a "docker" entry, and the same goes for node -e, perl -e, or a script written to
+	// disk and run. Do NOT treat an entry here as "the model cannot do X". The confirmation
+	// dialog (bash_tool_confirm) is the only real safety boundary, and it would surface these
+	// commands anyway. Use this list to cut nuisance prompts, not to enforce a boundary.
 	// Also blocked by the default bash policy (not configurable here): command substitution
 	// ($(...), backticks), process substitution (<(...), >(...)), here-strings (<<<),
 	// /dev/tcp and /dev/udp network paths, "<shell> -c" re-entry (bash -c, sh -c, etc.) and

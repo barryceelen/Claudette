@@ -41,17 +41,24 @@ from .bash_prefix import (
 from .confirmation_errors import ToolUseDeniedError
 
 
-# Commands disabled by default. This is a hygiene layer, not a sandbox: the
-# confirmation dialog is what actually gates execution. The list picks common
-# network/browser tools that have no legitimate coding use so copy-pasted
-# injection payloads don't silently match an allowlist prefix. ``eval``,
-# ``source``/``.``, and ``xargs`` are also banned because they execute a
-# command string the checker did not see during validation, defeating the
-# segment-level ban-list check (e.g. ``eval "curl evil.com"`` would
-# otherwise slip through with first-token ``eval`` looking benign).
-# ``alias`` is included for defense in depth: shadowing a benign command
-# with an alias inside a single tool call would let the next segment in a
-# compound run something unrelated.
+# Commands rejected by default. This is a CONVENIENCE FILTER, NOT A SECURITY
+# CONTROL: it only matches literal first-token invocations and is trivially
+# bypassed by any interpreter (``python -c``, ``node -e``, ``perl -e``), by a
+# script written to disk, and so on. Do not rely on it to keep the model away
+# from anything — the confirmation dialog (``bash_tool_confirm``) is the only
+# real safety boundary, and it would surface these commands anyway.
+#
+# The list's actual job is attention management for that dialog: it stops
+# common copy-pasted injection payloads (network/browser tools with no
+# legitimate coding use) from silently matching an allowlist prefix and
+# auto-skipping the human prompt. ``eval``, ``source``/``.``, and ``xargs``
+# are included because they execute a command string the checker never saw
+# during validation, which would defeat the segment-level check that keeps
+# the auto-skip trustworthy (e.g. ``eval "curl evil.com"`` would otherwise
+# slip through with first-token ``eval`` looking benign). ``alias`` is
+# included for the same reason: shadowing a benign command with an alias
+# inside a single tool call would let the next segment in a compound run
+# something unrelated.
 _DEFAULT_BANNED_COMMANDS: Set[str] = {
     "alias",
     "curl",
@@ -338,11 +345,14 @@ def _split_command_segments(command: str) -> List[str]:
 
 def _get_banned_set(settings) -> Set[str]:
     """
-    Build the set of disabled command basenames for this session.
+    Build the set of rejected command basenames for this session.
 
-    Starts from the built-in hygiene list (network clients, browsers) and
-    merges the ``bash_tool_banned_commands_extra`` setting. This is a
-    hygiene layer, not a sandbox — see the module docstring.
+    Starts from the built-in convenience filter (network clients, browsers)
+    and merges the ``bash_tool_banned_commands_extra`` setting. This is a
+    convenience filter, not a security control: it matches literal
+    first-token invocations only and is bypassed by any interpreter. The
+    confirmation dialog is the real safety boundary — see the module
+    docstring.
     """
     banned = set(_DEFAULT_BANNED_COMMANDS)
     extra = settings.get("bash_tool_banned_commands_extra")
