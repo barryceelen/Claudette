@@ -21,8 +21,6 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
     def load_settings(self):
         if not getattr(self, "settings", None):
             self.settings = sublime.load_settings(SETTINGS_FILE)
-        if not hasattr(self, "chat_view"):
-            self.chat_view = None
 
     def get_window(self):
         return self.window or sublime.active_window()
@@ -53,16 +51,12 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
             return None
 
         try:
+            chat_view = ClaudetteChatView.get_instance(
+                window, self.settings
+            )
             if force_new:
-                self.chat_view = ClaudetteChatView.get_instance(
-                    window, self.settings
-                )
-                return self.chat_view.create_new_chat_view()
-            else:
-                self.chat_view = ClaudetteChatView.get_instance(
-                    window, self.settings
-                )
-                return self.chat_view.create_or_get_view()
+                return chat_view.create_new_chat_view()
+            return chat_view.create_or_get_view()
 
         except Exception as e:
             print(f"{PLUGIN_NAME} Error: {str(e)}")
@@ -71,11 +65,22 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
             )
             return None
 
-    def handle_input(self, code, question):
+    def get_chat_view(self):
+        """Return the ClaudetteChatView for the active window, if any."""
+        window = self.get_window()
+        if not window:
+            return None
+        return ClaudetteChatView.get_instance(window, self.settings)
+
+    def handle_input(self, code, question, chat_view=None):
         if not question or question.strip() == "":
             return None
 
-        if not self.create_chat_panel():
+        if chat_view is None:
+            if not self.create_chat_panel():
+                return
+            chat_view = self.get_chat_view()
+        if chat_view is None:
             return
 
         api_key = claudette_get_api_key_value()
@@ -104,7 +109,7 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
             )
             return
 
-        self.send_to_claude(code, question.strip())
+        self.send_to_claude(code, question.strip(), chat_view)
 
     def run(self, code=None, question=None):
         try:
@@ -121,7 +126,10 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
             if code is not None and question is not None:
                 if not self.create_chat_panel():
                     return
-                self.send_to_claude(code, question)
+                chat_view = self.get_chat_view()
+                if chat_view is None:
+                    return
+                self.send_to_claude(code, question, chat_view)
                 return
 
             active = window.active_view()
@@ -153,12 +161,12 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                 f"{PLUGIN_NAME} Error: Could not process request"
             )
 
-    def send_to_claude(self, code, question):
+    def send_to_claude(self, code, question, chat_view):
         try:
-            if not self.chat_view:
+            if not chat_view:
                 return
 
-            message = "\n\n---\n\n" if self.chat_view.get_size() > 0 else ""
+            message = "\n\n---\n\n" if chat_view.get_size() > 0 else ""
 
             message += f"# Question\n\n{question}\n\n"
 
@@ -169,22 +177,22 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
             if code.strip():
                 user_message = f"{question}\n\nCode:\n{code}"
 
-            conversation = self.chat_view.handle_question(user_message)
+            conversation = chat_view.handle_question(user_message)
 
             # Capture position before appending
-            question_start = self.chat_view.view.size()
+            question_start = chat_view.view.size()
 
             # Save current selection before appending
-            view = self.chat_view.view
+            view = chat_view.view
             saved_selection = [(r.a, r.b) for r in view.sel()]
 
-            self.chat_view.append_text(message)
+            chat_view.append_text(message)
 
             # Add response heading before streaming begins
-            self.chat_view.append_text("# Claude's Response\n\n")
+            chat_view.append_text("# Claude's Response\n\n")
 
-            if self.chat_view.get_size() > 0:
-                self.chat_view.focus()
+            if chat_view.get_size() > 0:
+                chat_view.focus()
 
             def smooth_scroll_to_question():
                 target_pos = view.text_to_layout(question_start)
@@ -231,25 +239,27 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                 or api.settings.get("bash_tool", False)
             )
 
-            message_start = self.chat_view.view.size()
+            message_start = chat_view.view.size()
 
             # Create cancellation token for this request, keyed to this view
-            request_view_id = self.chat_view.view.id()
-            cancellation_token = self.chat_view.start_request(request_view_id)
+            request_view_id = chat_view.view.id()
+            cancellation_token = chat_view.start_request(request_view_id)
 
             def on_complete(usage_info=None):
                 # Clear the active request token for this view
-                self.chat_view.clear_request(request_view_id)
+                chat_view.clear_request(request_view_id)
                 # Clear in-chat tool status so it is not in saved response
-                self.chat_view.clear_tool_status()
+                chat_view.clear_tool_status()
                 # Add response to conversation history after streaming ends
-                response_end = self.chat_view.view.size()
+                response_end = chat_view.view.size()
                 response_region = sublime.Region(message_start, response_end)
-                response_text = self.chat_view.view.substr(response_region)
-                self.chat_view.handle_response(response_text)
-                self.chat_view.on_streaming_complete()
+                response_text = chat_view.view.substr(response_region)
+                chat_view.handle_response(response_text)
+                chat_view.on_streaming_complete()
                 # Display cost info in the chat view
-                if usage_info and self.settings.get("chat", {}).get("show_cost", True):
+                if usage_info and self.settings.get("chat", {}).get(
+                    "show_cost", True
+                ):
                     input_tokens = usage_info.get("input_tokens", 0)
                     output_tokens = usage_info.get("output_tokens", 0)
                     cost = usage_info.get("cost", 0.0)
@@ -279,20 +289,19 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                         self.get_window(), cost_msg, "⚡️"
                     )
 
-            self.chat_view.set_tool_status(random.choice(TOOL_STATUS_MESSAGES))
+            chat_view.set_tool_status(random.choice(TOOL_STATUS_MESSAGES))
 
             handler = ClaudetteStreamingResponseHandler(
-                view=self.chat_view.view,
+                view=chat_view.view,
                 on_complete=on_complete,
-                chat_view=self.chat_view,
+                chat_view=chat_view,
             )
             if use_agent_tool_loop:
                 target = api.run_with_text_editor_loop
                 args = (
                     handler.append_chunk,
                     conversation,
-                    self.chat_view,
-                    on_complete,
+                    chat_view,
                     cancellation_token,
                 )
             else:
@@ -300,7 +309,7 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                 args = (
                     handler.append_chunk,
                     conversation,
-                    self.chat_view.view,
+                    chat_view.view,
                     cancellation_token,
                 )
 
@@ -330,6 +339,9 @@ class ClaudetteAskNewQuestionCommand(sublime_plugin.WindowCommand):
 
             if not ask_command.create_chat_panel(force_new=True):
                 return
+            chat_view = ask_command.get_chat_view()
+            if chat_view is None:
+                return
 
             def input_done(q):
                 active = window.active_view()
@@ -339,7 +351,7 @@ class ClaudetteAskNewQuestionCommand(sublime_plugin.WindowCommand):
                     if active and sel is not None and len(sel) > 0
                     else ""
                 )
-                ask_command.handle_input(code, q)
+                ask_command.handle_input(code, q, chat_view)
 
             view = window.show_input_panel(
                 "Ask Claude (New Chat):",

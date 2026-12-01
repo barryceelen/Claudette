@@ -15,7 +15,6 @@ import sublime_plugin
 
 from ..constants import PLUGIN_NAME, SETTINGS_FILE
 from .ask_question import ClaudetteAskQuestionCommand
-from .chat_view import ClaudetteChatView
 from .confirmation import ConfirmationOption, ConfirmationRequest
 
 
@@ -63,9 +62,12 @@ class ClaudetteInitClaudeMdCommand(sublime_plugin.WindowCommand):
 
         if not ask_command.create_chat_panel(force_new=True):
             return
+        chat_view = ask_command.get_chat_view()
+        if chat_view is None:
+            return
 
         if settings.get("text_editor_tool", False):
-            ask_command.send_to_claude("", _INIT_PROMPT)
+            ask_command.send_to_claude("", _INIT_PROMPT, chat_view)
             return
 
         # ``ConfirmationManager.request`` blocks on a ``threading.Event`` and
@@ -75,15 +77,16 @@ class ClaudetteInitClaudeMdCommand(sublime_plugin.WindowCommand):
         # expects to live.
         threading.Thread(
             target=self._confirm_text_editor_and_send,
-            args=(window, ask_command, settings),
+            args=(window, ask_command, settings, chat_view),
             daemon=True,
         ).start()
 
-    def _confirm_text_editor_and_send(self, window, ask_command, settings):
-        chat_mgr = ClaudetteChatView._instances.get(window.id())
-        if chat_mgr is None or chat_mgr.confirmation is None:
+    def _confirm_text_editor_and_send(
+        self, window, ask_command, settings, chat_view
+    ):
+        if chat_view is None or chat_view.confirmation is None:
             return
-        target_view = chat_mgr.view
+        target_view = chat_view.view
         if target_view is None:
             return
 
@@ -91,8 +94,9 @@ class ClaudetteInitClaudeMdCommand(sublime_plugin.WindowCommand):
             title="Enable Text Editor Tool?",
             icon="ℹ️",
             message_markdown=(
-                "To create or update the CLAUDE.md file the text editor tool"
-                "needs to be enabled so that Claude can write the file to disk.\n\n"
+                "To create or update the CLAUDE.md file the text editor "
+                "tool needs to be enabled so that Claude can write the file "
+                "to disk.\n\n"
                 "- With the tool enabled, Claude can view and edit "
                 "files on your computer.\n"
                 "- You can turn it off at any time via "
@@ -108,7 +112,7 @@ class ClaudetteInitClaudeMdCommand(sublime_plugin.WindowCommand):
             ],
             cancel_index=1,
         )
-        result = chat_mgr.request_confirmation(
+        result = chat_view.request_confirmation(
             request, view_id=target_view.id()
         )
 
@@ -122,5 +126,8 @@ class ClaudetteInitClaudeMdCommand(sublime_plugin.WindowCommand):
         sublime.save_settings(SETTINGS_FILE)
 
         sublime.set_timeout(
-            lambda: ask_command.send_to_claude("", _INIT_PROMPT), 0
+            lambda: ask_command.send_to_claude(
+                "", _INIT_PROMPT, chat_view
+            ),
+            0,
         )
