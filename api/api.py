@@ -133,7 +133,7 @@ class ClaudetteClaudeAPI:
                 "text": (
                     "Format responses in markdown. Do not add a summary "
                     "before your answer. Wrap code in fenced code blocks.\n\n"
-                    "If the reponse warrants being structured in sections, "
+                    "If the response warrants being structured in sections, "
                     "use this heading structure (h1 is reserved for the chat "
                     "interface):\n\n"
                     "Content here.\n\n"
@@ -224,9 +224,14 @@ class ClaudetteClaudeAPI:
                         {
                             "type": "text",
                             "text": (
-                                "You have a persistent bash session. Initial "
-                                "working directory: {0}. Shell commands run on "
-                                "the user's machine with their permissions."
+                                "You have a persistent bash session scoped to "
+                                "this chat tab. Shell state (cwd, exported "
+                                "variables, sourced files) survives across "
+                                "turns and across user questions in this "
+                                "conversation; it is reset when the user "
+                                "clears the chat history or closes the tab. "
+                                "Initial working directory: {0}. Commands run "
+                                "on the user's machine with their permissions."
                             ).format(cwd_hint),
                         }
                     )
@@ -723,7 +728,6 @@ class ClaudetteClaudeAPI:
         chunk_callback,
         messages,
         chat_view,
-        on_complete_cb=None,
         cancellation_token=None,
     ):
         """
@@ -735,6 +739,16 @@ class ClaudetteClaudeAPI:
         accumulated and emitted as a deferred block at the very end
         (rendered after the final text by the chat view's response
         handler).
+
+        The bash subprocess used by any ``bash`` tool_use here is leased
+        from the chat view (``ClaudetteChatView.get_or_create_bash_session``)
+        so shell state — cwd, exported variables, sourced rc — survives
+        every turn of this loop *and* every subsequent user question on
+        the same chat tab. The session is only torn down when the user
+        clears the chat history, closes the tab, or the plugin unloads;
+        this method must not close it. A fallback ephemeral session is
+        created when called without a chat-view container (test harness
+        / stripped caller) and closed in the local ``finally``.
 
         Calls ``chunk_callback("", is_done=True, usage_info=...)`` exactly
         once when the loop finishes normally. If cancellation_token is
@@ -807,6 +821,7 @@ class ClaudetteClaudeAPI:
             max_chars = None
 
         bash_session = None
+        bash_session_owned_locally = False
         if bash_tool_def:
             bash_allowed_roots = get_allowed_roots(window, settings)
             bash_cwd = initial_bash_cwd(window, settings)
@@ -817,16 +832,38 @@ class ClaudetteClaudeAPI:
                     )
                 )
                 return
-            bash_session = BashSession(
-                bash_cwd,
-                settings,
-                allowed_roots=bash_allowed_roots,
-            )
-            if not bash_session.bash_available:
+            # The chat view owns the bash session so shell state survives
+            # across user questions. We only lease it for the duration of
+            # this agent loop; the chat view's ``_clear_view_resources``
+            # is responsible for closing it when the tab goes away.
+            if chat_view_for_status is not None and view_for_api is not None:
+                session_view_id = view_for_api.id()
+                provider = (
+                    lambda w=window, s=settings: get_allowed_roots(w, s)
+                )
+                bash_session = chat_view_for_status.get_or_create_bash_session(
+                    session_view_id,
+                    settings,
+                    bash_cwd,
+                    bash_allowed_roots,
+                    allowed_roots_provider=provider,
+                )
+            else:
+                # No chat-view container (test harness or stripped caller):
+                # fall back to an ephemeral session that we close in finally.
+                bash_session = BashSession(
+                    bash_cwd,
+                    settings,
+                    allowed_roots=bash_allowed_roots,
+                )
+                bash_session_owned_locally = True
+            if bash_session is None or not bash_session.bash_available:
                 handle_error(
                     "[Error] bash was not found on PATH. Install bash or add "
                     "it to PATH (e.g. Git Bash on Windows)."
                 )
+                if bash_session_owned_locally and bash_session is not None:
+                    bash_session.close()
                 return
 
         try:
@@ -1282,7 +1319,11 @@ class ClaudetteClaudeAPI:
                 )
             handle_error("[Error] {0}".format(str(e)))
         finally:
-            if bash_session is not None:
+            # Only the locally-created fallback session gets closed here.
+            # Chat-view-owned sessions persist across requests and are
+            # torn down when the tab closes / history is cleared / the
+            # plugin unloads.
+            if bash_session is not None and bash_session_owned_locally:
                 bash_session.close()
             if chat_view_for_status is not None:
                 chat_view_for_status.active_spinner = None

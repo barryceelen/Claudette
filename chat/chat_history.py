@@ -273,6 +273,17 @@ class ClaudetteClearChatHistoryCommand(sublime_plugin.WindowCommand):
             )
             current_chat_view.settings().erase("claudette_repomix")
             current_chat_view.settings().erase("claudette_repomix_tokens")
+            # Wiping the conversation should also reset the session-cost
+            # accumulator so the next response's cost line reads "$x.xx
+            # ($x.xx session)" rather than continuing to sum forever.
+            current_chat_view.settings().erase("claudette_session_stats")
+
+            # Close the bash session too: shell state (cwd, exported vars)
+            # was part of the conversation context the user just cleared.
+            window_id = window.id()
+            mgr = ClaudetteChatView._instances.get(window_id)
+            if mgr is not None:
+                mgr._close_bash_session(current_chat_view.id())
 
             claudette_chat_status_message(window, "Chat history cleared", "❎")
             sublime.status_message("Chat history cleared")

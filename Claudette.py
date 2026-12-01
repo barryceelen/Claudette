@@ -53,6 +53,16 @@ def plugin_unloaded():
     from .chat.chat_view import ClaudetteChatView
     from .utils import claudette_clear_copy_path_phantom_registry
 
+    # Close every per-chat bash subprocess before dropping the manager
+    # references so reader threads exit cleanly and grandchildren get the
+    # SIGTERM → SIGKILL sequence rather than being reparented to init.
+    for mgr in list(ClaudetteChatView._instances.values()):
+        try:
+            mgr.close_all_bash_sessions()
+        except Exception as e:
+            print(
+                "Claudette: error closing bash sessions on unload: {0}".format(e)
+            )
     ClaudetteChatView._instances.clear()
     claudette_clear_copy_path_phantom_registry()
 
