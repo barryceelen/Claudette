@@ -157,7 +157,7 @@ def _is_unsafe_shell_pattern(command: str) -> bool:
     Mirrors ``tools.bash._is_unsafe_shell_pattern`` so we can bail out before
     paying for an API call. Intentionally excludes plain ``&&`` / ``||`` /
     ``;`` lists because those can still be approved as a single exact-match
-    allow-rule.
+    allow-rule. Any newline fails closed here, including one inside quotes.
     """
     if "|" in command:
         return True
@@ -168,6 +168,8 @@ def _is_unsafe_shell_pattern(command: str) -> bool:
     if "<(" in command or ">(" in command:
         return True
     if "<<<" in command:
+        return True
+    if "\n" in command or "\r" in command:
         return True
     return False
 

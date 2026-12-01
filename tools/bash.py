@@ -78,6 +78,11 @@ _DEFAULT_BANNED_COMMANDS: Set[str] = {
 # see the wrapped command, not the wrapper (``env FOO=bar curl x`` → ``curl``).
 _TRANSPARENT_WRAPPERS: Set[str] = {"env", "exec"}
 
+# ``command`` and ``builtin`` hide the real name the same way (``builtin cd``,
+# ``command -p curl``). They are peeled after env/exec so the ban list and
+# the cd check see the command that actually runs.
+_LOOKUP_WRAPPERS: Set[str] = {"command", "builtin"}
+
 # Sentinel token returned by ``_unwrap_env_exec_prefix`` when it detects a
 # wrapper flag that hides the command from the checker (currently only
 # ``env -S "<string>"``). ``_validate_cd_and_bans`` maps it to an explicit
@@ -218,8 +223,8 @@ def _path_under_allowed_roots(path: str, allowed_real: List[str]) -> bool:
 
 def _split_command_segments(command: str) -> List[str]:
     """
-    Split a compound shell line on ``;``, ``&&``, ``||``, ``|``, and ``&``
-    outside quotes.
+    Split a compound shell line on ``;``, ``&&``, ``||``, ``|``, ``&``, and
+    unquoted newlines.
 
     Used so banned-command and ``cd`` checks run per logical segment (e.g.
     ``cd x && ls`` or ``cat foo | nc host 80``) without pulling in a full shell
@@ -227,7 +232,9 @@ def _split_command_segments(command: str) -> List[str]:
     for common model output.  Splitting on ``|`` ensures ban-list checks cover
     commands on both sides of a pipe; splitting on bare ``&`` (job control)
     catches the ``sleep 1 & nc host 80`` shape where a banned command hides
-    behind a backgrounded benign one.
+    behind a backgrounded benign one. Unquoted newlines are separators too,
+    so ``ls`` followed by ``curl`` on the next line is two segments. A
+    backslash-newline continuation stays one segment.
     """
     parts = []
     buf = []
@@ -256,6 +263,21 @@ def _split_command_segments(command: str) -> List[str]:
             quote = c
             buf.append(c)
             i += 1
+            continue
+        # Backslash-newline is a continuation, not a new command.
+        if c == "\\" and i + 1 < n and command[i + 1] in "\r\n":
+            i += 2
+            if command[i - 1] == "\r" and i < n and command[i] == "\n":
+                i += 1
+            continue
+        if c in "\r\n":
+            seg = "".join(buf).strip()
+            if seg:
+                parts.append(seg)
+            buf = []
+            i += 1
+            if c == "\r" and i < n and command[i] == "\n":
+                i += 1
             continue
         if c == ";":
             seg = "".join(buf).strip()
@@ -397,6 +419,89 @@ def _unwrap_env_exec_prefix(parts: List[str]) -> List[str]:
     return parts
 
 
+def _unwrap_lookup_wrappers(parts: List[str]) -> List[str]:
+    """Strip leading ``command`` / ``builtin`` wrappers from ``parts``.
+
+    ``builtin cd /`` and ``command -p curl x`` run the wrapped name. Flags
+    between the wrapper and that name are skipped, including a ``--``
+    end-of-options marker. ``command -v curl`` still resolves to ``curl``
+    and is rejected when that name is disabled.
+    """
+    parts = list(parts)
+    while parts:
+        base = os.path.basename(parts[0]).lower()
+        if base not in _LOOKUP_WRAPPERS:
+            break
+        parts = parts[1:]
+        while parts:
+            tok = parts[0]
+            if tok == "--":
+                parts = parts[1:]
+                break
+            if tok.startswith("-") and tok != "-":
+                parts = parts[1:]
+                continue
+            break
+    return parts
+
+
+def _unwrap_to_real_command(parts: List[str]) -> List[str]:
+    """Peel env/exec and command/builtin wrappers until the real command.
+
+    Loops so ``command env curl`` and ``env command curl`` both surface
+    ``curl``. An ``env -S`` sentinel is returned unchanged.
+    """
+    current = list(parts)
+    while True:
+        unwrapped = _unwrap_env_exec_prefix(current)
+        if unwrapped and unwrapped[0] == _UNWRAP_REJECT_ENV_S:
+            return unwrapped
+        unwrapped = _unwrap_lookup_wrappers(unwrapped)
+        if unwrapped == current:
+            return unwrapped
+        current = unwrapped
+
+
+def _has_unquoted_operator(segment: str, needle: str) -> bool:
+    """True when ``needle`` occurs outside quotes.
+
+    Single- and double-quoted text is skipped, as is a backslash escape.
+    ``<<<`` is not reported as ``<<``; here-strings have their own check.
+    """
+    i = 0
+    n = len(segment)
+    quote = None
+    while i < n:
+        c = segment[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if segment.startswith(needle, i):
+            if needle == "<<" and segment.startswith("<<<", i):
+                i += 3
+                continue
+            return True
+        i += 1
+    return False
+
+
 def _is_shell_c_reentry(base: str, args: List[str]) -> bool:
     """True if ``base`` is a shell invoked with a ``-c`` command string.
 
@@ -498,9 +603,11 @@ def _validate_cd_and_bans(
       ``$(...)``, backticks, ``/dev/tcp/``, ``/dev/udp/``
       (see ``_segment_hides_commands``).
     * ``<shell> -c '...'`` re-entry for bash/sh/zsh/dash/ash, because the
-      inner command string is not inspected.
+      inner command string is not inspected. A here-document fed to one
+      of those shells is rejected for the same reason.
     * Commands whose first real token (after stripping ``NAME=VALUE``
-      assignments and ``env``/``exec`` wrappers) is on the disabled list.
+      assignments, ``env``/``exec``, and ``command``/``builtin``) is on
+      the disabled list.
     * ``cd`` / ``pushd`` to a target outside the allowed roots; ``popd`` is
       rejected outright because the directory stack is not simulated.
 
@@ -536,7 +643,7 @@ def _validate_cd_and_bans(
         if not parts:
             continue
 
-        unwrapped = _unwrap_env_exec_prefix(parts)
+        unwrapped = _unwrap_to_real_command(parts)
         if unwrapped and unwrapped[0] == _UNWRAP_REJECT_ENV_S:
             return (
                 "Error: 'env -S' is blocked by the default bash policy; "
@@ -558,6 +665,12 @@ def _validate_cd_and_bans(
                 "Error: '{0} -c' is blocked by the default bash policy; "
                 "the inner command string is not inspected. Rewrite as "
                 "individual commands or run a script file.".format(base)
+            )
+        if base in _SHELL_BINARIES and _has_unquoted_operator(seg, "<<"):
+            return (
+                "Error: '{0}' with a here-document is blocked by the "
+                "default bash policy; the embedded script is not "
+                "inspected.".format(base)
             )
 
         if base in banned:
@@ -611,7 +724,8 @@ def _is_unsafe_shell_pattern(command: str) -> bool:
 
     ``<(...)`` and ``>(...)`` (process substitution) and ``<<<`` (here-string)
     can also inject command execution into an otherwise-allowlisted command,
-    so they're treated as unsafe too.
+    so they're treated as unsafe too. An unquoted newline is a second
+    command, so it cannot ride along on a prefix or safe-command skip.
     """
     if "|" in command:
         return True
@@ -622,6 +736,10 @@ def _is_unsafe_shell_pattern(command: str) -> bool:
     if "<(" in command or ">(" in command:
         return True
     if "<<<" in command:
+        return True
+    if _has_unquoted_operator(command, "\n"):
+        return True
+    if _has_unquoted_operator(command, "\r"):
         return True
     return False
 
