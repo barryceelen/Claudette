@@ -15,6 +15,15 @@ from ..utils import (
 from .chat_view import ClaudetteChatView
 
 
+def _error_feedback_text(error_message):
+    """Return error text for chat feedback, without the [Error] label."""
+    text = (error_message or "").strip()
+    label = "[Error]"
+    if text.startswith(label):
+        text = text[len(label) :].strip()
+    return text
+
+
 class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
     """WindowCommand so Tools menu works without a focused editor view."""
 
@@ -111,9 +120,17 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
 
         self.send_to_claude(code, question.strip(), chat_view)
 
-    def run(self, code=None, question=None):
+    def run(self, code=None, question=None, initial_text="", character=""):
+        """Open the ask panel, or send code and question when both are given.
+
+        ``character`` is supplied by the ``<character>`` key binding when the
+        chat view is focused. It seeds the panel the same way ``initial_text``
+        does.
+        """
         try:
             self.load_settings()
+            if not initial_text and character:
+                initial_text = character
 
             window = self.get_window()
             if not window:
@@ -142,7 +159,7 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
 
             view = window.show_input_panel(
                 "Ask Claude:",
-                "",
+                initial_text or "",
                 lambda q: self.handle_input(selected_text, q),
                 None,
                 None,
@@ -154,6 +171,17 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                     f"{PLUGIN_NAME} Error: Could not create input panel"
                 )
                 return
+
+            # The panel selects the seeded text. Move the caret to the end
+            # on the next tick so the following keystroke appends.
+            if initial_text:
+                panel = view
+
+                def place_caret():
+                    panel.sel().clear()
+                    panel.sel().add(sublime.Region(panel.size()))
+
+                sublime.set_timeout(place_caret, 0)
 
         except Exception as e:
             print(f"{PLUGIN_NAME} Error in run command: {str(e)}")
@@ -245,11 +273,22 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
             request_view_id = chat_view.view.id()
             cancellation_token = chat_view.start_request(request_view_id)
 
-            def on_complete(usage_info=None):
+            def on_complete(usage_info=None, failed=False, error_message=None):
                 # Clear the active request token for this view
                 chat_view.clear_request(request_view_id)
                 # Clear in-chat tool status so it is not in saved response
                 chat_view.clear_tool_status()
+                if failed:
+                    # Keep the error out of history. Status feedback is
+                    # appended after this, so it is not stored as a reply.
+                    chat_view.discard_pending_user_turn()
+                    chat_view.on_streaming_complete()
+                    feedback = _error_feedback_text(error_message)
+                    if feedback:
+                        claudette_chat_status_message(
+                            self.get_window(), feedback, "⚠️"
+                        )
+                    return
                 # Add response to conversation history after streaming ends
                 response_end = chat_view.view.size()
                 response_region = sublime.Region(message_start, response_end)

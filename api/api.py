@@ -19,7 +19,7 @@ from ..constants import (
     PLUGIN_NAME,
     SETTINGS_FILE,
 )
-from ..statusbar.spinner import ClaudetteSpinner
+from ..statusbar.spinner import ClaudetteSpinner, show_view_status
 from ..tools.bash import BashSession, initial_bash_cwd, run_bash_tool
 from ..tools.confirmation_errors import ToolUseDeniedError
 from ..tools.text_editor import (
@@ -414,19 +414,9 @@ class ClaudetteClaudeAPI:
                     if btype == "server_tool_use":
                         tool_name = block.get("name")
                         if tool_name == "web_search":
-                            sublime.set_timeout(
-                                lambda: sublime.status_message(
-                                    "Searching the web..."
-                                ),
-                                0,
-                            )
+                            self.spinner.set_message("Searching the web...")
                         elif tool_name == "web_fetch":
-                            sublime.set_timeout(
-                                lambda: sublime.status_message(
-                                    "Fetching URL..."
-                                ),
-                                0,
-                            )
+                            self.spinner.set_message("Fetching URL...")
                     elif btype == "web_search_tool_result":
                         items_lines, has_error = parse_web_search_items(
                             block.get("content", [])
@@ -437,12 +427,7 @@ class ClaudetteClaudeAPI:
                             )
                         else:
                             sources_lines.extend(items_lines)
-                            sublime.set_timeout(
-                                lambda: sublime.status_message(
-                                    "Web search complete"
-                                ),
-                                0,
-                            )
+                            self.spinner.set_message("Fetching response")
                     elif btype == "web_fetch_tool_result":
                         (
                             source_line,
@@ -470,12 +455,7 @@ class ClaudetteClaudeAPI:
                                 self._log_web_fetch_success(
                                     fetch_url, error_view
                                 )
-                                sublime.set_timeout(
-                                    lambda: sublime.status_message(
-                                        "Web fetch complete"
-                                    ),
-                                    0,
-                                )
+                            self.spinner.set_message("Fetching response")
 
                 elif event_type == "content_block_delta":
                     idx = event.get("index")
@@ -654,7 +634,7 @@ class ClaudetteClaudeAPI:
         def show(msg=err_msg, v=error_view):
             if v is not None and v.window() is not None:
                 claudette_chat_status_message(v.window(), msg, "⚠️")
-            sublime.status_message(msg)
+            self.spinner.set_message(msg)
 
         sublime.set_timeout(show, 0)
 
@@ -679,7 +659,7 @@ class ClaudetteClaudeAPI:
         def show(msg=err_msg, v=error_view):
             if v is not None and v.window() is not None:
                 claudette_chat_status_message(v.window(), msg, "⚠️")
-            sublime.status_message(msg)
+            self.spinner.set_message(msg)
 
         sublime.set_timeout(show, 0)
 
@@ -759,7 +739,10 @@ class ClaudetteClaudeAPI:
 
         def handle_error(error_msg):
             sublime.set_timeout(
-                lambda: chunk_callback(error_msg, is_done=True), 0
+                lambda msg=error_msg: chunk_callback(
+                    "", is_done=True, failed=True, error_message=msg
+                ),
+                0,
             )
 
         def check_cancelled():
@@ -867,7 +850,7 @@ class ClaudetteClaudeAPI:
                 return
 
         try:
-            self.spinner.start("Fetching response")
+            self.spinner.start("Fetching response", view=view_for_api)
             # Let the chat view's ConfirmationManager pause the spinner while
             # an inline prompt is awaiting input, and resume it afterwards.
             if chat_view_for_status is not None:
@@ -937,9 +920,16 @@ class ClaudetteClaudeAPI:
                     if is_model_not_found_error(
                         e.code, error_type, error_message
                     ):
-                        handle_model_not_found(
+                        shown = handle_model_not_found(
                             error_message, window, settings, handle_error
                         )
+                        if shown:
+                            sublime.set_timeout(
+                                lambda: chunk_callback(
+                                    "", is_done=True, failed=True
+                                ),
+                                0,
+                            )
                         return
                     handle_error("[Error] {0}".format(error_message))
                     return
@@ -1261,7 +1251,10 @@ class ClaudetteClaudeAPI:
                             web_fetch_requests=acc_web_fetch_requests,
                         )
                         sublime.set_timeout(
-                            lambda s=status_msg: sublime.status_message(s), 100
+                            lambda s=status_msg, v=view_for_api: (
+                                show_view_status(v, s)
+                            ),
+                            100,
                         )
                     usage_info = {
                         "input_tokens": acc_input_tokens,
@@ -1344,7 +1337,10 @@ class ClaudetteClaudeAPI:
 
         def handle_error(error_msg):
             sublime.set_timeout(
-                lambda: chunk_callback(error_msg, is_done=True), 0
+                lambda msg=error_msg: chunk_callback(
+                    "", is_done=True, failed=True, error_message=msg
+                ),
+                0,
             )
 
         if not messages or not any(
@@ -1359,8 +1355,10 @@ class ClaudetteClaudeAPI:
             )
             return
 
+        view_for_status = getattr(chat_view, "view", chat_view)
+
         try:
-            self.spinner.start("Fetching response")
+            self.spinner.start("Fetching response", view=view_for_status)
 
             filtered_messages = [
                 msg for msg in messages if self._message_has_content(msg)
@@ -1405,9 +1403,16 @@ class ClaudetteClaudeAPI:
                     e.code, error_type, error_message
                 ):
                     window = chat_view.window() if chat_view else None
-                    handle_model_not_found(
+                    shown = handle_model_not_found(
                         error_message, window, self.settings, handle_error
                     )
+                    if shown:
+                        sublime.set_timeout(
+                            lambda: chunk_callback(
+                                "", is_done=True, failed=True
+                            ),
+                            0,
+                        )
                 else:
                     handle_error("[Error] {0}".format(error_message))
                 return
@@ -1468,7 +1473,10 @@ class ClaudetteClaudeAPI:
                 web_fetch_requests=web_fetch_requests,
             )
             sublime.set_timeout(
-                lambda s=status_msg: sublime.status_message(s), 100
+                lambda s=status_msg, v=view_for_status: (
+                    show_view_status(v, s)
+                ),
+                100,
             )
 
             usage_info = {
