@@ -34,7 +34,10 @@ import sublime
 
 from ..constants import DEFAULT_BASE_URL, DEFAULT_VERIFY_SSL, SETTINGS_FILE
 from ..utils import claudette_get_api_key_value
-from .bash_prefix import extract_bash_allow_prefix
+from .bash_prefix import (
+    allow_prefix_matches_command,
+    extract_bash_allow_prefix,
+)
 from .confirmation_errors import ToolUseDeniedError
 
 
@@ -1517,7 +1520,10 @@ def _prompt_user_for_bash(
         )
     if result == "yes_always_prefix":
         prefix_value = prefix_info.get("value")
-        if isinstance(prefix_value, str) and prefix_value.strip():
+        if (
+            isinstance(prefix_value, str)
+            and allow_prefix_matches_command(command, prefix_value)
+        ):
             _append_unique(
                 settings, "bash_tool_allow_prefix", prefix_value.strip()
             )

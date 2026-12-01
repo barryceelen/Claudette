@@ -262,6 +262,37 @@ def _query_haiku(
     return None
 
 
+_PREFIX_META = set("|&;<>$`(){}\\'\"")
+
+
+def allow_prefix_matches_command(command: str, prefix: str) -> bool:
+    """True when ``prefix`` may be saved as an allow rule for ``command``.
+
+    The extractor model is not trusted on its own. The reply has to be at
+    least two characters, free of shell metacharacters, and a token-boundary
+    prefix of the command that was actually classified: the whole command,
+    or the prefix followed by whitespace. ``git`` alone is rejected because
+    it authorizes every git subcommand.
+    """
+    if not isinstance(command, str) or not isinstance(prefix, str):
+        return False
+    pre = prefix.strip()
+    cmd = command.strip()
+    if len(pre) < 2 or not cmd:
+        return False
+    if any(c in pre for c in _PREFIX_META):
+        return False
+    if any(c in pre or c in cmd for c in "\r\n"):
+        return False
+    if pre == "git":
+        return False
+    return (
+        cmd == pre
+        or cmd.startswith(pre + " ")
+        or cmd.startswith(pre + "\t")
+    )
+
+
 def extract_bash_allow_prefix(
     command: str,
     api_key: str,
@@ -312,12 +343,12 @@ def extract_bash_allow_prefix(
         result = {"kind": "none", "value": None}
     elif prefix == "none":
         result = {"kind": "full", "value": None}
-    elif prefix == "git":
-        result = {"kind": "none", "value": None}
     elif not prefix:
         result = {"kind": "none", "value": None}
+    elif not allow_prefix_matches_command(command, prefix):
+        result = {"kind": "none", "value": None}
     else:
-        result = {"kind": "prefix", "value": prefix}
+        result = {"kind": "prefix", "value": prefix.strip()}
 
     _memo_put(command, result)
     return result
