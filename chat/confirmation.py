@@ -181,6 +181,19 @@ _PHANTOM_STYLES = """
 """
 
 
+def _jump_span(option_count: int) -> str:
+    """Number-key range shown in the hint, matching the rendered options.
+
+    A single option is ``1``; two or more are ``1-N``. The keymap only binds
+    1-3, and prompts never offer more than that, so ``N`` stays within the
+    keys that actually jump.
+    """
+    count = max(1, option_count)
+    if count == 1:
+        return "1"
+    return "1-{0}".format(count)
+
+
 def _build_phantom_html(request: ConfirmationRequest, current_index: int) -> str:
     """Assemble the minihtml document for the prompt phantom."""
     title = "{0} {1}".format(
@@ -197,9 +210,10 @@ def _build_phantom_html(request: ConfirmationRequest, current_index: int) -> str
     options_html = _options_to_minihtml(request.options, current_index)
     hint_html = (
         '<div class="hint">'
-        "Tab / arrows to move - 1-3 jump - Enter to confirm - Esc to cancel"
+        "Tab / arrows to move - {0} jump - "
+        "Enter to confirm - Esc to cancel"
         "</div>"
-    )
+    ).format(_jump_span(len(request.options)))
     return (
         '<body id="claudette-confirmation">'
         + _PHANTOM_STYLES
