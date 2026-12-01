@@ -22,16 +22,36 @@ class ClaudetteGitignoreParser:
         self.load_gitignore()
 
     def load_gitignore(self):
-        """Load .gitignore patterns from this root and parents."""
+        """Load .gitignore patterns from this root up to the repo root.
+
+        Walks up from ``root_path`` collecting every ``.gitignore`` we see,
+        but stops as soon as we leave the enclosing git repository (the
+        first ancestor that contains a ``.git`` directory or file). The old
+        loop walked all the way to ``/`` which pulled in the user's
+        ``~/.gitignore_global`` substitutes and any system-wide gitignores
+        siblings of ``$HOME``, ignoring files the user explicitly selected.
+        """
         current_dir = self.root_path
-        while current_dir.parent != current_dir:  # Stop at root directory
+        repo_root: Path = None  # type: ignore[assignment]
+        scan = current_dir
+        while scan.parent != scan:
+            if (scan / ".git").exists():
+                repo_root = scan
+                break
+            scan = scan.parent
+        while current_dir.parent != current_dir:
             gitignore_path = current_dir / ".gitignore"
             if gitignore_path.is_file():
-                with open(gitignore_path, "r") as f:
-                    for line in f:
-                        line = line.strip()
-                        if line and not line.startswith("#"):
-                            self.ignore_patterns.add(line)
+                try:
+                    with open(gitignore_path, "r", encoding="utf-8") as f:
+                        for line in f:
+                            line = line.strip()
+                            if line and not line.startswith("#"):
+                                self.ignore_patterns.add(line)
+                except OSError:
+                    pass
+            if repo_root is not None and current_dir == repo_root:
+                break
             current_dir = current_dir.parent
 
     def should_ignore(self, path: str, allow_git_files: bool = False) -> bool:
