@@ -196,7 +196,9 @@ def _build_phantom_html(request: ConfirmationRequest, current_index: int) -> str
     )
     options_html = _options_to_minihtml(request.options, current_index)
     hint_html = (
-        '<div class="hint">Esc to cancel - Tab to amend</div>'
+        '<div class="hint">'
+        "Tab / arrows to move - 1-3 jump - Enter to confirm - Esc to cancel"
+        "</div>"
     )
     return (
         '<body id="claudette-confirmation">'
@@ -294,6 +296,45 @@ class ConfirmationManager:
         sublime.set_timeout(
             lambda: self._force_cancel(view, "View closed"), 0
         )
+
+    def inject_option_before_cancel(
+        self, view, option: ConfirmationOption
+    ) -> bool:
+        """Splice a new option into a pending prompt, before its cancel option.
+
+        Used by the bash confirmation path so the "don't ask again" entry can
+        be added asynchronously once the prefix extractor returns — the
+        initial Yes / No prompt renders immediately and the extra option
+        appears in place if and when it's ready.
+
+        Safe to call from any thread; the mutation + re-render happens on
+        the main thread via ``set_timeout``. No-op when ``view`` has no
+        pending confirmation (already answered, cancelled, or never had
+        one). Returns True if the injection was scheduled (the view was
+        non-None); the actual insert may still no-op on the main thread.
+        """
+        if view is None:
+            return False
+        sublime.set_timeout(
+            lambda: self._inject_on_main(view, option), 0
+        )
+        return True
+
+    def _inject_on_main(self, view, option) -> None:
+        vid = view.id()
+        state = self._states.get(vid)
+        if state is None:
+            return
+        req = state["request"]
+        cancel_idx = state["cancel_index"]
+        insert_idx = max(0, min(cancel_idx, len(req.options)))
+        req.options.insert(insert_idx, option)
+        state["cancel_index"] = cancel_idx + 1
+        # Keep the visually-selected option under the highlight when the
+        # insertion happens at or before its index.
+        if state["current_index"] >= insert_idx:
+            state["current_index"] += 1
+        self._update_selection(view, state, state["current_index"])
 
     def _force_cancel(self, view, reason: str) -> None:
         """Main-thread finalize for cancellation paths (timeout, view close)."""
@@ -518,7 +559,14 @@ class ClaudetteConfirmationPrevCommand(sublime_plugin.WindowCommand):
 
 
 class ClaudetteConfirmationSelectNumberCommand(sublime_plugin.WindowCommand):
-    """Number keys 1-9: jump to and confirm the matching option."""
+    """Number keys 1-3: jump to and confirm the matching option.
+
+    Confirmation prompts only ever expose at most three options
+    (typically Yes / Yes (don't ask again) / No), so the keymap only
+    binds 1-3. The command itself still validates ``number`` against
+    the live option list, so a manually bound higher key is a no-op
+    rather than an error.
+    """
 
     def run(self, number: int):
         manager, view = _find_active_confirmation_view(self.window)

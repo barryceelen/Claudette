@@ -165,6 +165,10 @@ def _is_unsafe_shell_pattern(command: str) -> bool:
         return True
     if "$(" in command or "${" in command:
         return True
+    if "<(" in command or ">(" in command:
+        return True
+    if "<<<" in command:
+        return True
     return False
 
 
