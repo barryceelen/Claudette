@@ -104,7 +104,22 @@ _UNWRAP_REJECT_ENV_S = "__claudette_env_S_blocked__"
 # the file's contents live on disk under allowed roots.
 _SHELL_BINARIES: Set[str] = {"sh", "bash", "zsh", "dash", "ash"}
 
-# Read-only style commands that may skip confirmation when enabled (see settings).
+# Built-in default allowlist: read-only commands that may skip the inline
+# confirmation when ``bash_tool_allow_safe_commands`` is on (see settings).
+#
+# INVARIANT: every entry must be side-effect-free AS A BARE COMMAND. These
+# are matched by EXACT string (after whitespace collapse) via
+# ``_command_matches_safe_shortcut`` -- NEVER by prefix. That exact-match is
+# load-bearing: ``git branch`` lists branches and is safe, but
+# ``git branch -D x`` deletes one, so it must still prompt. Because only the
+# bare string can match, arguments never ride along on these entries.
+#
+# Do NOT convert this set to prefix matching, and do NOT add any command that
+# can write files, mutate repo/VCS state, or reach the network -- not even
+# behind "usually safe" flags. Keep the set small and conservative; broader
+# or argument-dependent allowances belong in the user's own
+# ``bash_tool_allow_prefix`` / ``bash_tool_allow_exact`` where they are an
+# explicit, opt-in choice rather than a shipped default.
 _SAFE_COMMANDS: Set[str] = {
     "git status",
     "git diff",
@@ -819,7 +834,9 @@ def _command_matches_safe_shortcut(command: str, settings) -> bool:
     Return whether a built-in read-only command may skip confirmation.
 
     Only applies when ``bash_tool_allow_safe_commands`` is enabled
-    in settings.
+    in settings. Uses EXACT match (whitespace collapsed), never prefix:
+    arguments must not ride along, so ``git branch -D x`` still prompts
+    even though bare ``git branch`` is allowed. See ``_SAFE_COMMANDS``.
     """
     if not settings.get("bash_tool_allow_safe_commands", False):
         return False
