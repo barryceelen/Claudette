@@ -8,3 +8,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .ruff_cache/
+
+# macOS / editor scratch
+.DS_Store
+*.sublime-workspace
