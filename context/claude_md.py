@@ -8,6 +8,8 @@ Mirrors Claude Code's CLAUDE.md behavior (see ``claude-code-sourcemap``):
   concatenated (outer-to-inner) under the same "strict style guidelines"
   preamble Claude Code uses, so the user's personal and organizational
   CLAUDE.md files higher up the tree compose with the project-specific one.
+  A symlink named CLAUDE.md is ignored so the read cannot follow it to
+  some other file.
 - **Nested scan**: after the ancestor walk, a bounded ``os.walk`` per root
   collects any additional ``CLAUDE.md`` files under the project. Their
   contents are *not* inlined — only a bullet list of absolute paths, so
@@ -23,6 +25,7 @@ after the first turn (matching the caching already used for the
 """
 
 import os
+import stat
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -76,10 +79,29 @@ _NESTED_NOTE_PROMPT = (
 )
 
 
-def _read_claude_md(path: str) -> Optional[str]:
-    """Read a CLAUDE.md file, capped at ``_MAX_BYTES_PER_FILE``."""
+def _is_regular_file(path: str) -> bool:
+    """True when ``path`` is a regular file and not a symlink."""
     try:
-        with open(path, "rb") as f:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _read_claude_md(path: str) -> Optional[str]:
+    """Read a regular CLAUDE.md file, capped at ``_MAX_BYTES_PER_FILE``.
+
+    Symlinks are not followed. ``open()`` would read whatever the link
+    points at and send that text to the API as trusted instructions.
+    """
+    if not _is_regular_file(path):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as f:
             raw = f.read(_MAX_BYTES_PER_FILE + 1)
     except OSError:
         return None
@@ -124,7 +146,7 @@ def _walk_ancestor_claude_mds(
     # Guard against symlink loops and weird filesystems by bounding depth.
     for _ in range(64):
         candidate = os.path.join(current, "CLAUDE.md")
-        if os.path.isfile(candidate):
+        if _is_regular_file(candidate):
             real = _realpath_or_none(candidate)
             if real is not None and real not in seen_real:
                 contents = _read_claude_md(candidate)
@@ -171,6 +193,8 @@ def _scan_nested_claude_mds(
             # Root-level CLAUDE.md is handled by the ancestor walk.
             continue
         candidate = os.path.join(dirpath, "CLAUDE.md")
+        if not _is_regular_file(candidate):
+            continue
         real = _realpath_or_none(candidate)
         if real is None or real in seen_real:
             continue
