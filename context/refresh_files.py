@@ -39,7 +39,21 @@ class ClaudetteContextRefreshFilesCommand(sublime_plugin.WindowCommand):
                         view_removed_count += 1
                         continue
 
-                    root_folder = file_path[: file_path.rindex(relative_path)]
+                    # Prefer the root we stored at add time. The old
+                    # ``rindex(relative_path)`` derivation reused the
+                    # wrong occurrence for paths that repeated a folder
+                    # name (e.g. ``/a/b/src/foo/src/foo/file.py``) which
+                    # corrupted the rebuilt relative-path key. Fall back
+                    # to the old behaviour only for entries that pre-
+                    # date this field.
+                    root_folder = file_info.get("root_folder")
+                    if not root_folder:
+                        try:
+                            root_folder = file_path[
+                                : file_path.rindex(os.sep + relative_path)
+                            ]
+                        except ValueError:
+                            root_folder = os.path.dirname(file_path)
                     if file_handler.process_file(file_path, root_folder):
                         view_updated_count += 1
 

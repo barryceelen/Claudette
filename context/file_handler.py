@@ -30,6 +30,11 @@ class ClaudetteFileHandler:
                 "content": file_content,
                 "api_tokens": claudette_estimate_api_tokens(file_content),
                 "absolute_path": file_path,
+                # Persist the root we picked so ``refresh_files`` can
+                # rebuild the same relative key without re-deriving it
+                # from path component arithmetic (which breaks when a
+                # path repeats a folder name like "src/foo/src/foo").
+                "root_folder": root_folder,
             }
 
             return relative_path
