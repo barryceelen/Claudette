@@ -32,7 +32,7 @@ from typing import List, Optional, Set, Tuple
 
 import sublime
 
-from ..constants import DEFAULT_BASE_URL, DEFAULT_VERIFY_SSL, SETTINGS_FILE
+from ..constants import DEFAULT_BASE_URL, DEFAULT_VERIFY_SSL
 from ..utils import claudette_get_api_key_value
 from .bash_prefix import (
     allow_prefix_matches_command,
@@ -757,34 +757,50 @@ def _normalize_cmd_key(command: str) -> str:
     return " ".join(command.split())
 
 
-def _command_matches_allowlist(command: str, settings) -> bool:
-    """
-    Return whether the command is covered by exact or prefix allowlist settings.
+def _allow_entries(configured, extra):
+    """Yield allow-rule strings from a setting and an optional session list."""
+    if configured and isinstance(configured, list):
+        for item in configured:
+            yield item
+    if extra:
+        for item in extra:
+            yield item
 
-    Used to skip the confirmation dialog for trusted command shapes; unsafe
+
+def _command_matches_allowlist(
+    command: str,
+    settings,
+    extra_exact=None,
+    extra_prefix=None,
+) -> bool:
+    """
+    Return whether the command is covered by an exact or prefix allow rule.
+
+    Settings lists are the user's saved configuration. ``extra_exact`` and
+    ``extra_prefix`` are rules accepted in this bash session only. Unsafe
     patterns are handled separately in ``_should_prompt_for_command``.
     """
-    exact = settings.get("bash_tool_allow_exact")
-    if exact and isinstance(exact, list):
-        n = _normalize_cmd_key(command)
-        for x in exact:
-            if isinstance(x, str) and _normalize_cmd_key(x) == n:
+    n = _normalize_cmd_key(command)
+    for x in _allow_entries(
+        settings.get("bash_tool_allow_exact"), extra_exact
+    ):
+        if isinstance(x, str) and _normalize_cmd_key(x) == n:
+            return True
+    n = command.strip()
+    for p in _allow_entries(
+        settings.get("bash_tool_allow_prefix"), extra_prefix
+    ):
+        if isinstance(p, str) and p.strip():
+            pre = p.strip()
+            # Match the prefix only at a whitespace boundary so prefix
+            # ``git`` cannot silently authorize ``gitcurl evil.com`` or
+            # ``git-status``. ``n == pre`` covers the bare-command case.
+            if (
+                n == pre
+                or n.startswith(pre + " ")
+                or n.startswith(pre + "\t")
+            ):
                 return True
-    prefixes = settings.get("bash_tool_allow_prefix")
-    if prefixes and isinstance(prefixes, list):
-        n = command.strip()
-        for p in prefixes:
-            if isinstance(p, str) and p.strip():
-                pre = p.strip()
-                # Match the prefix only at a whitespace boundary so prefix
-                # ``git`` cannot silently authorize ``gitcurl evil.com`` or
-                # ``git-status``. ``n == pre`` covers the bare-command case.
-                if (
-                    n == pre
-                    or n.startswith(pre + " ")
-                    or n.startswith(pre + "\t")
-                ):
-                    return True
     return False
 
 
@@ -955,6 +971,11 @@ class BashSession:
         # and clears it after parsing so the truncation notice only attaches
         # to the affected command's result.
         self._buf_head_truncated = False
+        # "Don't ask again" rules live here, not in the settings file.
+        # They die with the session: chat clear and tab close both
+        # construct a new BashSession.
+        self._session_allow_exact = []  # type: List[str]
+        self._session_allow_prefix = []  # type: List[str]
         self._start_process()
 
     @property
@@ -975,6 +996,14 @@ class BashSession:
         to reach into ``_settings``. Read-only.
         """
         return self._settings
+
+    def remember_allow_exact(self, command: str) -> None:
+        """Remember an exact-match allow rule for this session only."""
+        _remember_unique(self._session_allow_exact, command)
+
+    def remember_allow_prefix(self, prefix: str) -> None:
+        """Remember a prefix that may skip confirmation this session."""
+        _remember_unique(self._session_allow_prefix, prefix)
 
     def _resolve_allowed_roots(self) -> List[str]:
         """Return the *current* allowed-roots list for validation.
@@ -1353,25 +1382,15 @@ def _format_command_for_display(command: str) -> str:
     return command
 
 
-def _append_unique(settings, key: str, value: str) -> None:
-    """Append ``value`` to a list-valued setting if not already present, and save.
-
-    Called from worker threads when the user picks "don't ask again"; settings
-    writes on Sublime are safe from non-main threads as long as we also call
-    ``save_settings`` so the change persists across restarts.
-    """
-    current = settings.get(key)
-    if not isinstance(current, list):
-        current = []
+def _remember_unique(bucket: List[str], value: str) -> None:
+    """Append ``value`` to ``bucket`` when it is not already present."""
     trimmed = value.strip()
     if not trimmed:
         return
-    for existing in current:
-        if isinstance(existing, str) and existing.strip() == trimmed:
+    for existing in bucket:
+        if existing.strip() == trimmed:
             return
-    updated = list(current) + [trimmed]
-    settings.set(key, updated)
-    sublime.save_settings(SETTINGS_FILE)
+    bucket.append(trimmed)
 
 
 def _extra_option_from_prefix(prefix_info: dict, command: str):
@@ -1524,11 +1543,9 @@ def _prompt_user_for_bash(
             isinstance(prefix_value, str)
             and allow_prefix_matches_command(command, prefix_value)
         ):
-            _append_unique(
-                settings, "bash_tool_allow_prefix", prefix_value.strip()
-            )
+            session.remember_allow_prefix(prefix_value.strip())
     elif result == "yes_always_full":
-        _append_unique(settings, "bash_tool_allow_exact", command)
+        session.remember_allow_exact(command)
     # "yes" (and anything else) falls through to running the command.
 
 
@@ -1558,7 +1575,7 @@ def _display_command_in_chat(
     sublime.set_timeout(append_on_main, 0)
 
 
-def _should_prompt_for_command(command: str, settings) -> bool:
+def _should_prompt_for_command(command: str, settings, session=None) -> bool:
     """
     Decide if the confirmation dialog is required for this command string.
 
@@ -1566,13 +1583,22 @@ def _should_prompt_for_command(command: str, settings) -> bool:
     the prompt — but only when ``_is_unsafe_shell_pattern`` does NOT fire.
     Checking the unsafe pattern up front guarantees that growth of either
     the safe-shortcut list or the user's allowlists can never accidentally
-    open a hole through pipe/substitution smuggling.
+    open a hole through pipe/substitution smuggling. Rules the user accepts
+    with "don't ask again" are taken from ``session`` and last only as long
+    as that session.
     """
     if _is_unsafe_shell_pattern(command):
         return True
     if _command_matches_safe_shortcut(command, settings):
         return False
-    if _command_matches_allowlist(command, settings):
+    extra_exact = None
+    extra_prefix = None
+    if session is not None:
+        extra_exact = session._session_allow_exact
+        extra_prefix = session._session_allow_prefix
+    if _command_matches_allowlist(
+        command, settings, extra_exact, extra_prefix
+    ):
         return False
     return True
 
@@ -1638,7 +1664,7 @@ def run_bash_tool(
 
     settings = session.settings
     if settings.get("bash_tool_confirm", True):
-        if _should_prompt_for_command(command, settings):
+        if _should_prompt_for_command(command, settings, session):
             _prompt_user_for_bash(command, tool_use_id, session, chat_view)
 
     if settings.get("bash_tool_echo_in_chat", False):
