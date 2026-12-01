@@ -256,8 +256,12 @@ class ConfirmationManager:
         holder = {"result": RESULT_CANCELLED}
 
         saved_spinner_message = None
+        saved_spinner_view = None
         if spinner is not None and getattr(spinner, "active", False):
             saved_spinner_message = spinner.message
+            # stop() drops the view. Capture it first so the resume below
+            # lands on the same chat-view status slot.
+            saved_spinner_view = getattr(spinner, "_view", None)
             sublime.set_timeout(spinner.stop, 0)
 
         def on_main():
@@ -283,7 +287,10 @@ class ConfirmationManager:
         finally:
             if spinner is not None and saved_spinner_message is not None:
                 msg = saved_spinner_message
-                sublime.set_timeout(lambda: spinner.start(msg), 0)
+                view = saved_spinner_view
+                sublime.set_timeout(
+                    lambda: spinner.start(msg, view=view), 0
+                )
 
     def cancel_for_view(self, view) -> None:
         """Cancel a pending confirmation because the view is closing.
