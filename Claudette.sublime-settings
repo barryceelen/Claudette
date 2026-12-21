@@ -41,11 +41,14 @@
 	//   - Claude Sonnet 4.5 / Haiku 4.5: 64,000
 	//   - Claude Sonnet 4 / Opus 4: 8,192
 	"max_tokens": 8192,
+	// The model used for requests. When empty, the list of available models
+	// is fetched on the next request and the first (newest) model is
+	// selected and saved here.
 	// Note that a 'Switch Model' command exists that allows you to select the
 	// model via the command palette.
 	//
 	// https://docs.anthropic.com/en/docs/about-claude/models#model-comparison-table
-	"model": "claude-sonnet-4-5",
+	"model": "",
 	// The system message is added when the first request is sent to the
 	// Anthropic API. If an empty system message is selected as the
 	// default_system_message_index, no system message will be sent.

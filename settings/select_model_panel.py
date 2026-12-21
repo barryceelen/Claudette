@@ -20,14 +20,19 @@ class ClaudetteSelectModelPanelCommand(sublime_plugin.WindowCommand):
         try:
             api = ClaudetteClaudeAPI()
             settings = sublime.load_settings(SETTINGS_FILE)
-            current_model = settings.get("model")
+            current_model = str(settings.get("model") or "").strip()
             models = api.fetch_models()
 
             if current_model in models:
                 selected_index = models.index(current_model)
-            else:
+            elif current_model:
                 models.insert(0, current_model)
                 selected_index = 0
+            else:
+                selected_index = 0
+
+            if not models:
+                return
 
             def on_select(index):
                 if index != -1:

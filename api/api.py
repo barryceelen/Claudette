@@ -1,19 +1,22 @@
 import json
 import os
 import select
+import threading
 from collections import deque
 import socket
 import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Callable
+from typing import List
+from typing import Optional
 
 import sublime
 
 from ..constants import (
     ANTHROPIC_VERSION,
     DEFAULT_BASE_URL,
-    DEFAULT_MODEL,
     DEFAULT_VERIFY_SSL,
     MAX_TOKENS,
     PLUGIN_NAME,
@@ -52,6 +55,13 @@ from .tools import (
 )
 
 
+_NO_MODEL_ERROR = (
+    "[Error] No model is set and the available models could not be "
+    "fetched. Please select a model via Settings > Package Settings > "
+    "Claudette > Select Model."
+)
+
+
 class CancelledException(Exception):
     """Raised when a request is cancelled."""
 
@@ -73,7 +83,7 @@ class ClaudetteClaudeAPI:
             self.max_tokens = int(self.settings.get("max_tokens", MAX_TOKENS))
         except (TypeError, ValueError):
             self.max_tokens = MAX_TOKENS
-        self.model = self.settings.get("model", DEFAULT_MODEL)
+        self.model = str(self.settings.get("model", "") or "").strip()
         self.temperature = self.settings.get("temperature", "1.0")
         self.session_cost = 0.0
         self.session_input_tokens = 0
@@ -120,6 +130,53 @@ class ClaudetteClaudeAPI:
         if isinstance(content, list):
             return len(content) > 0
         return False
+
+    def _ensure_model(
+        self, on_model_selected: Optional[Callable[[str], None]] = None
+    ) -> bool:
+        """Make sure a model is set, picking the first available if not.
+
+        When the ``model`` setting is empty, the available models are
+        fetched, the first one is saved to the settings and used for this
+        request. Safe to call from a background thread. When a model is
+        picked automatically, this waits until the UI-thread callback
+        has finished so the chat notice appears before streaming.
+
+        Args:
+            on_model_selected: Optional callback invoked on the UI thread
+                with the model ID when a model was picked automatically.
+
+        Returns:
+            True if ``self.model`` is usable, False if no model could be
+            determined.
+        """
+        if self.model:
+            return True
+
+        models = self.fetch_models(quiet=True)
+        if not models:
+            return False
+
+        model = models[0]
+        self.model = model
+
+        # Persist the choice and show the chat notice on the UI thread,
+        # then wait so streaming cannot start before the notice is in
+        # the view. This method runs on a background request thread.
+        done = threading.Event()
+
+        def persist_and_notify(m=model):
+            try:
+                self.settings.set("model", m)
+                sublime.save_settings(SETTINGS_FILE)
+                if on_model_selected is not None:
+                    on_model_selected(m)
+            finally:
+                done.set()
+
+        sublime.set_timeout(persist_and_notify, 0)
+        done.wait()
+        return True
 
     def _get_text_editor_tool_def(self):
         """Return text editor tool definition, or None if disabled."""
@@ -720,6 +777,7 @@ class ClaudetteClaudeAPI:
         messages,
         chat_view,
         cancellation_token=None,
+        on_model_selected=None,
     ):
         """
         Run the agent tool loop, streaming each turn to the chat view.
@@ -769,6 +827,10 @@ class ClaudetteClaudeAPI:
                 "[Error] The API key is not set. Please check your API key "
                 "configuration."
             )
+            return
+
+        if not self._ensure_model(on_model_selected):
+            handle_error(_NO_MODEL_ERROR)
             return
 
         text_editor_tool = self._get_text_editor_tool_def()
@@ -1333,7 +1395,12 @@ class ClaudetteClaudeAPI:
                 chat_view_for_status.active_spinner = None
 
     def stream_response(
-        self, chunk_callback, messages, chat_view=None, cancellation_token=None
+        self,
+        chunk_callback,
+        messages,
+        chat_view=None,
+        cancellation_token=None,
+        on_model_selected=None,
     ):
         """
         Stream a single-turn response from the API.
@@ -1364,6 +1431,10 @@ class ClaudetteClaudeAPI:
                 "[Error] The API key is not set. Please check your API key "
                 "configuration."
             )
+            return
+
+        if not self._ensure_model(on_model_selected):
+            handle_error(_NO_MODEL_ERROR)
             return
 
         view_for_status = getattr(chat_view, "view", chat_view)
@@ -1520,17 +1591,36 @@ class ClaudetteClaudeAPI:
         finally:
             self.spinner.stop()
 
-    def fetch_models(self):
+    def fetch_models(self, quiet: bool = False) -> List[str]:
+        """Fetch available model IDs from the API.
+
+        Args:
+            quiet: When True, skip status-bar and dialog UI. Used when
+                this runs on a background request thread.
+
+        Returns:
+            List of model ID strings, or an empty list on failure.
+        """
+
+        def show_status(message):
+            if quiet:
+                return
+            sublime.status_message(message)
+
+        def show_error(message):
+            if quiet:
+                return
+            sublime.error_message(message)
 
         if not self.api_key:
-            sublime.error_message(
+            show_error(
                 "The API key is undefined. Please check your API key "
                 "configuration."
             )
             return []
 
         try:
-            sublime.status_message("Fetching models")
+            show_status("Fetching models")
             headers = {
                 "x-api-key": self.api_key,
                 "anthropic-version": ANTHROPIC_VERSION,
@@ -1547,35 +1637,35 @@ class ClaudetteClaudeAPI:
             with urllib.request.urlopen(req, context=ssl_context) as response:
                 data = json.loads(response.read().decode("utf-8"))
                 model_ids = [item["id"] for item in data["data"]]
-                sublime.status_message("")
+                show_status("")
                 return model_ids
 
         except urllib.error.HTTPError as e:
             if e.code == 401:
                 print("Claude API: {0}".format(str(e)))
-                sublime.error_message(
+                show_error(
                     "Authentication invalid when fetching the available "
                     "models from the Claude API."
                 )
             else:
                 print("Claude API: {0}".format(str(e)))
-                sublime.error_message(
+                show_error(
                     "An error occurred fetching the available models from "
                     "the Claude API."
                 )
         except urllib.error.URLError as e:
             print("Claude API: {0}".format(str(e)))
-            sublime.error_message(
+            show_error(
                 "An error occurred fetching the available models from the "
                 "Claude API."
             )
         except Exception as e:
             print("Claude API: {0}".format(str(e)))
-            sublime.error_message(
+            show_error(
                 "An error occurred fetching the available models from the "
                 "Claude API."
             )
         finally:
-            sublime.status_message("")
+            show_status("")
 
         return []

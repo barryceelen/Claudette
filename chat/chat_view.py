@@ -536,6 +536,16 @@ class ClaudetteChatView:
             "</div>"
         )
 
+        # Phantoms do not occupy buffer space, so surrounding empty
+        # lines have to be real newlines. Keep the button off the
+        # preceding notice and the text that follows it.
+        self.view.set_read_only(False)
+        self.view.run_command(
+            "append",
+            {"characters": "\n", "force": True, "scroll_to_end": True},
+        )
+        position = self.view.size()
+
         region = sublime.Region(position, position)
         phantom = sublime.Phantom(
             region,
@@ -552,12 +562,10 @@ class ClaudetteChatView:
         # Track position so it survives code-block phantom updates
         button_positions.add(position)
 
-        # Move cursor after the button. Phantoms don't take space; append
-        # newline and place the caret there.
-        self.view.set_read_only(False)
+        # Blank line after the button, then place the caret there.
         self.view.run_command(
             "append",
-            {"characters": "\n", "force": True, "scroll_to_end": True},
+            {"characters": "\n\n", "force": True, "scroll_to_end": True},
         )
         end_point = self.view.size()
         self.view.sel().clear()

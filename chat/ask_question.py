@@ -328,6 +328,21 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                         self.get_window(), cost_msg, "⚡️"
                     )
 
+            def on_model_selected(model):
+                # Runs on the UI thread before streaming starts.
+                nonlocal message_start
+                window = self.get_window()
+                end_pos = claudette_chat_status_message(
+                    window,
+                    f"No model was set. Using {model} "
+                    "(saved to settings).",
+                    "ℹ️",
+                )
+                if end_pos >= 0:
+                    chat_view.add_select_model_button(end_pos)
+                # Keep this notice out of the stored assistant response.
+                message_start = chat_view.view.size()
+
             chat_view.set_tool_status(random.choice(TOOL_STATUS_MESSAGES))
 
             handler = ClaudetteStreamingResponseHandler(
@@ -342,6 +357,7 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                     conversation,
                     chat_view,
                     cancellation_token,
+                    on_model_selected,
                 )
             else:
                 target = api.stream_response
@@ -350,6 +366,7 @@ class ClaudetteAskQuestionCommand(sublime_plugin.WindowCommand):
                     conversation,
                     chat_view.view,
                     cancellation_token,
+                    on_model_selected,
                 )
 
             thread = threading.Thread(target=target, args=args)

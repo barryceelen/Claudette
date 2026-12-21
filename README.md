@@ -77,7 +77,7 @@ Remove all included files from the chat context.
 
 - **Switch Model**
 *claudette\_select\_model\_panel*
-Claudette chat is powered by Claude 3.5 Sonnet by default, but you can switch between all available Anthropic models.
+When no model is set, Claudette uses the first available Anthropic model. You can switch between models at any time.
 
 - **Switch System Prompt**
 *claudette\_select\_system\_message\_panel*
