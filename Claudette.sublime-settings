@@ -88,7 +88,7 @@
 	// "Yes, and don't ask again for…". Should be a small/fast Haiku-class model; the extractor
 	// is invoked once per unique command string (memoized per session) and falls back to an
 	// exact-match allow-rule when no prefix can be determined.
-	"bash_prefix_extractor_model": "claude-haiku-4-5",
+	"bash_prefix_extractor_model": "claude-haiku-5-5",
 	// When bash_tool_confirm is true, these read-only commands skip the inline confirmation:
 	// git status, git diff, git log, git branch, pwd, tree, date, which.
 	"bash_tool_allow_safe_commands": true,
@@ -206,26 +206,41 @@
 	"web_fetch_max_content_tokens": 100000,
 	// When true, Claude can inline citations to fetched documents in its reply.
 	"web_fetch_citations": true,
-	// Claude pricing per 1M tokens (as of April 2026)
-	// https://www.anthropic.com/pricing#702702
+	// Claude pricing per 1M tokens (as of December 2026)
+	// Rates are for the current model generation. cache_write is the
+	// 5-minute cache-write price. Haiku 5.5 rates apply to prompts up
+	// to 100,000 tokens; longer Haiku 5.5 prompts are billed higher.
+	// https://platform.claude.com/docs/en/about-claude/pricing
 	"pricing": {
+		"fable": {
+			"input": 8,
+			"output": 40,
+			"cache_write": 10,
+			"cache_read": 0.2
+		},
 		"haiku": {
-			"input": 1,
-			"output": 5,
-			"cache_write": 1.25,
-			"cache_read": 0.1
+			"input": 0.1,
+			"output": 0.5,
+			"cache_write": 0.125,
+			"cache_read": 0.01
+		},
+		"mythos": {
+			"input": 8,
+			"output": 40,
+			"cache_write": 10,
+			"cache_read": 0.2
 		},
 		"opus": {
-			"input": 5,
-			"output": 25,
-			"cache_write": 6.25,
-			"cache_read": 0.5
+			"input": 4,
+			"output": 20,
+			"cache_write": 5,
+			"cache_read": 0.2
 		},
 		"sonnet": {
-			"input": 3,
-			"output": 15,
-			"cache_write": 3.75,
-			"cache_read": 0.3
+			"input": 2,
+			"output": 10,
+			"cache_write": 2.5,
+			"cache_read": 0.1
 		}
 	},
 	"chat": {
