@@ -13,7 +13,6 @@ class ClaudetteStreamingResponseHandler:
         self._stream_tool_status_cleared = False
         self.line_buffer = ""
         self.at_line_start = True
-        self._last_output_char = None
         self._deferred_chunks = []
         self._completed = False
         self._usage_info = None
@@ -38,7 +37,6 @@ class ClaudetteStreamingResponseHandler:
                 {"characters": text, "force": True, "scroll_to_end": False},
             )
             self.view.set_read_only(True)
-            self._last_output_char = text[-1]
 
     def _ensure_blank_line(self):
         """Pad the view so the next output starts after a blank line.
@@ -109,18 +107,6 @@ class ClaudetteStreamingResponseHandler:
         # Process chunk character by character to convert h1 headings to h2,
         # keeping h1 reserved for user questions in the symbol list.
         for char in chunk:
-            # Line break when a new sentence starts without a separator
-            # (e.g. "results.Based" or "once!Based"). Checked per character
-            # so it also catches cases that arrive inside a single chunk.
-            if (
-                char.isupper()
-                and self._last_output_char is not None
-                and self._last_output_char in ".!?"
-                and not self.at_line_start
-            ):
-                self._output_text("\n")
-                self.at_line_start = True
-
             if self.at_line_start:
                 self.line_buffer += char
                 if self.line_buffer == "# ":
